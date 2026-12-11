@@ -1,11 +1,12 @@
 import unittest
 from datetime import date, datetime, timedelta
+from unittest.mock import patch
 from urllib.parse import unquote
 
 from fastapi.testclient import TestClient
 
 from src.features.backtest import routes
-from src.features.backtest.engine import candidates, evaluate, prepare_sessions, replay_day
+from src.features.backtest.engine import candidates, evaluate, prepare_sessions, replay_day, stats
 from src.features.market.instruments import NIFTY_50
 from src.features.market.technical import IST
 from src.features.market.upstox import MarketDataError
@@ -76,6 +77,38 @@ class StrategyLabTests(unittest.TestCase):
                 self.assertEqual(a['target_multiple'],b['target_multiple'])
         self.assertEqual(first['passed'], 'bounce')
         self.assertIsNone(second['passed'])
+
+    def test_same_trade_gross_cost_and_net_at_tight_stop(self):
+        bars = session('2026-01-06')
+        bars[5].update(open=2000, high=2004, low=1999, close=2003)
+        def staged(_bars, _reference, _setup, side):
+            return iter([(4, 1998, 4, None, None)] if side == 1 else [])
+        with patch('src.features.backtest.engine.candidates', side_effect=staged):
+            at_cost, = replay_day(bars, [{'low':1998, 'high':2020}], 'bounce', 2, 10, None)
+            free, = replay_day(bars, [{'low':1998, 'high':2020}], 'bounce', 2, 0, None)
+        self.assertEqual(at_cost['entry_at'], bars[5]['date'])
+        self.assertEqual((at_cost['entry'], at_cost['exit'], at_cost['risk_points']), (2000, 2004, 2))
+        self.assertEqual((at_cost['gross_points'], at_cost['cost_points'], at_cost['net_points']), (4, 4.004, -.004))
+        self.assertEqual((at_cost['gross_r'], at_cost['cost_r'], at_cost['net_r']), (2, 2.002, -.002))
+        self.assertEqual(free['net_r'], at_cost['gross_r'])
+        report = stats([at_cost])
+        self.assertAlmostEqual(report['gross_r'] - report['cost_r'], report['net_r'], places=4)
+        self.assertEqual(report['win_pct'], 0)
+
+    def test_cost_change_can_select_different_target(self):
+        def mock_replay(_bars, _prev, _setup, multiple, bps, _prior):
+            cost_r = bps * (0.2 if multiple == 2 else 0.05)
+            return [{'gross_r':multiple, 'cost_r':cost_r, 'net_r':multiple-cost_r, 'regime':'Mixed'}]
+
+        candles = series(date(2026,1,1), 75)
+        with patch('src.features.backtest.engine.replay_day', side_effect=mock_replay):
+            free = evaluate(candles, 0)['strategies']['bounce']
+            costed = evaluate(candles, 10)['strategies']['bounce']
+        self.assertEqual(free['folds'][0]['target_multiple'], 2.0)
+        self.assertEqual(costed['folds'][0]['target_multiple'], 1.5)
+        self.assertEqual(costed['validation']['gross_r'], 45)
+        self.assertEqual(costed['validation']['cost_r'], 15)
+        self.assertEqual(costed['validation']['net_r'], 30)
 
     def test_api_paginates_and_returns_honest_status(self):
         class Broker:

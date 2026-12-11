@@ -94,3 +94,10 @@ beyond the app's existing server-side Upstox data token.
   market data through a public dashboard.
 
 [Upstox historical candle documentation](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/)
+
+**Cost audit:** the report shows gross R, trading costs in R, and net R for the
+same fills. Open a trade to see its original stop distance and cost in price
+units. Do not compare a 0-bps rerun to a costed run as if the trades were held
+constant: changing costs can change the targets selected during training, which
+can change the trade set. Editing the inputs clears the visible result until
+you rerun the comparison.

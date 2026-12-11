@@ -4,6 +4,7 @@ import { FiActivity, FiPlay } from 'react-icons/fi'
 const names = { smc: 'SMC sweep → shift → retest', bounce: 'Plain level bounce' }
 const number = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 })
 const format = (n) => Number.isFinite(n) ? number.format(n) : '—'
+const field = (n, unit) => Number.isFinite(n) ? format(n) + unit : '—'
 const clock = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: false })
 const time = (stamp) => stamp ? clock.format(new Date(stamp)) : '—'
 const pilots = [
@@ -38,14 +39,15 @@ function Replay({ row }) {
         return found.length ? <text key={bar.date} x={x(i)} y="186" textAnchor="middle" fill="#d9dbff" fontSize="10"><title>{found.map(m=>m[2]).join(', ')}</title>{found.map(m=>m[1]).join('/')}</text> : null
       })}
     </svg>
+    <p className="model-note">Same trade: {field(row.gross_r,'R')} gross minus {field(row.cost_r,'R')} in costs = {field(row.net_r,'R')} net.</p>
     <p className="model-note">S = sweep · M = shift · C = confirmation (bar start) · I = entry · X = exit (bar start) · times in IST</p>
     <dl className="metrics lab-trade-metrics">
-      {[['Prior level',row.reference],['Entry',row.entry],['Stop',row.stop],['Target',row.target],['Exit',row.exit],['Net points',row.net_points]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{format(value)}</dd></div>)}
+      {[['Prior level',row.reference],['Entry',row.entry],['Stop',row.stop],['Target',row.target],['Exit',row.exit],['Stop distance',row.risk_points],['Gross points',row.gross_points],['Cost points',row.cost_points],['Net points',row.net_points]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{format(value)}</dd></div>)}
     </dl>
   </div>
 }
 
-function Results({ result }) {
+function Results({ result, run }) {
   const [setup,setSetup] = useState('smc')
   const [trade,setTrade] = useState(null)
   const selected = result.strategies[setup]
@@ -54,16 +56,17 @@ function Results({ result }) {
   return <div className="lab-results">
     <div className="lab-verdict"><strong>{headline}</strong>
       <small>{result.validation_leader ? `Validation leader: ${names[result.validation_leader]}` : 'Neither setup met the validation threshold.'}</small>
+      <small>Applied settings: {run.symbol} · {result.calendar_days_requested} calendar days · {result.cost_bps_per_side} bps per side · ending {result.requested_end_date}</small>
       <small>{data.complete_sessions} complete sessions · {data.partial_sessions_excluded} partial sessions excluded · {data.first_session} to {data.last_session}</small>
     </div>
     <div className="table-scroll" role="region" aria-label="Setup comparison" tabIndex={0}><table>
-      <thead><tr>{['Setup','Sample','Trades','Avg. net R','Net R','Max drawdown','Win rate'].map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
+      <thead><tr>{['Setup','Sample','Trades','Gross R','Costs (R)','Net R','Avg. net R','Max drawdown (net)','Win rate (net)'].map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
       <tbody>{Object.entries(result.strategies).flatMap(([key,value])=>['validation','holdout'].map(phase=>{
         const m=value[phase]
-        return <tr key={key+phase}><th scope="row">{names[key]}</th><td>{phase==='holdout'?'Final holdout':'Walk-forward validation'}</td><td>{m.trades}</td><td className={m.avg_r>0?'positive':m.avg_r<0?'negative':''}>{format(m.avg_r)}</td><td>{format(m.net_r)}</td><td>{format(m.drawdown_r)}R</td><td>{m.win_pct==null?'—':format(m.win_pct)+'%'}</td></tr>
+        return <tr key={key+phase}><th scope="row">{names[key]}</th><td>{phase==='holdout'?'Final holdout':'Walk-forward validation'}</td><td>{m.trades}</td><td>{format(m.gross_r)}</td><td>{format(m.cost_r)}</td><td>{format(m.net_r)}</td><td className={m.avg_r>0?'positive':m.avg_r<0?'negative':''}>{format(m.avg_r)}</td><td>{format(m.drawdown_r)}R</td><td>{m.win_pct==null?'—':format(m.win_pct)+'%'}</td></tr>
       }))}</tbody>
     </table></div>
-    <p className="model-note">R is the original stop distance per trade. Net R deducts the configured costs; it is not cash P&amp;L. {result.ranking_rule}</p>
+    <p className="model-note">Gross R, costs and net R are calculated on the exact same trades. R is the original stop distance, not cash P&amp;L. Changing costs and rerunning can change the target chosen in training. {result.ranking_rule}</p>
     <div className="timeframes lab-toggle" aria-label="Replay setup">{Object.entries(names).map(([key,label])=>
       <button className="btn secondary compact" type="button" aria-pressed={setup===key} key={key} onClick={()=>{setSetup(key);setTrade(null)}}>{label}</button>
     )}</div>
@@ -94,6 +97,8 @@ export default function StrategyLab({ instrument }) {
   const [end,setEnd] = useState('')
   const [result,setResult] = useState(null)
   const [loading,setLoading] = useState(false)
+  const [lastRun,setLastRun] = useState(null)
+  const inputsChanged = lastRun && (lastRun.key !== key || lastRun.days !== days || lastRun.cost !== cost || lastRun.end !== end)
   const active = useRef(null)
   useEffect(()=>()=>active.current?.abort(),[])
   const run = async (event) => {
@@ -105,6 +110,7 @@ export default function StrategyLab({ instrument }) {
     const timer = window.setTimeout(()=>request.abort('timeout'),120000)
     setLoading(true)
     setResult(null)
+    setLastRun({key,days,cost,end,symbol:instruments.find(x=>x.instrument_key===key)?.symbol || key})
     try {
       const params = new URLSearchParams({ instrument_key:key, days, cost_bps:cost, ...(end&&{end_date:end}) })
       const response = await fetch('/api/backtest/compare?'+params,{signal:request.signal})
@@ -128,7 +134,8 @@ export default function StrategyLab({ instrument }) {
       <button className="btn primary" disabled={loading} type="submit"><FiPlay aria-hidden="true"/>{loading?'Running…':'Run comparison'}</button>
     </form>
     {loading&&<p className="state" role="status">Loading historical candles and replaying both setups. This may take a minute.</p>}
-    {result?.message&&<p className="state" role="status">{result.message} {result.data_quality&&`Found ${result.data_quality.complete_sessions} complete sessions.`}</p>}
-    {result?.status==='ok'&&<Results result={result}/>}
+    {!inputsChanged && result?.message&&<p className="state" role="status">{result.message} {result.data_quality&&`Found ${result.data_quality.complete_sessions} complete sessions.`}</p>}
+    {result && inputsChanged && <p className="state" role="status">Settings changed. Run comparison to see results for the new settings.</p>}
+    {!inputsChanged && result?.status==='ok'&&<Results result={result} run={lastRun}/>}
   </section>
 }

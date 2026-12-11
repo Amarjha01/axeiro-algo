@@ -1,209 +1,212 @@
-"""Closed-bar, deterministic replay of two underlying-price hypotheses."""
+"""One shared detector for support/resistance alerts and candle replay."""
 from collections import defaultdict
 from datetime import datetime, time, timedelta
 from statistics import mean
 
-TRAIN = 30
-TEST = 15
-MIN_COMPLETE = TRAIN + 3 * TEST
-SETUPS = ('smc', 'bounce')
-TARGETS = (1.5, 2.0)
-MIN_TRAIN_TRADES = 5
-MIN_OOS_TRADES = 20
-MIN_HOLDOUT_TRADES = 5
-OPEN = time(9, 15)
 BAR = timedelta(minutes=5)
+OPEN, CLOSE = time(9, 15), time(15, 30)
+ZONE = .001
+CONFIRM_BARS = 3
+TARGET_R = 1.5
+
+
+def slots(bars):
+    out = []
+    for bar in bars:
+        clock = datetime.fromisoformat(bar['date']).time()
+        if OPEN <= clock < CLOSE and clock.minute % 5 == 0 and not (clock.second or clock.microsecond):
+            out.append(bar)
+    return sorted(out, key=lambda b: b['date'])
+
+
+def continuous(bars):
+    """Require a complete prefix from 09:15; don't bridge a missing candle."""
+    bars = slots(bars)
+    if not bars:
+        return []
+    start = datetime.fromisoformat(bars[0]['date']).replace(hour=9, minute=15)
+    for i, bar in enumerate(bars):
+        if datetime.fromisoformat(bar['date']) != start + i * BAR:
+            return bars[:i]
+    return bars
 
 
 def prepare_sessions(candles):
-    by_day = defaultdict(list)
-    for bar in candles:
-        dt = datetime.fromisoformat(bar['date'])
-        if OPEN <= dt.time() < time(15, 30):
-            by_day[dt.date()].append(bar)
-    complete = {}
-    for day, bars in sorted(by_day.items()):
-        bars.sort(key=lambda bar: bar['date'])
-        observed = [datetime.fromisoformat(bar['date']) for bar in bars]
-        first = observed[0].replace(hour=9, minute=15, second=0, microsecond=0)
-        if observed == [first + i * BAR for i in range(75)]:
+    grouped = defaultdict(list)
+    for bar in slots(candles):
+        grouped[bar['date'][:10]].append(bar)
+    complete, previous = {}, {}
+    last = None
+    for day, bars in sorted(grouped.items()):
+        if len(bars) == 75 and len(continuous(bars)) == 75:
             complete[day] = bars
-    # Do not silently use a stale reference level if the observed prior day was partial.
-    previous_by_day = {}
-    preceding = None
-    for day in sorted(by_day):
-        if day in complete and preceding in complete and (day - preceding).days <= 7:
-            previous_by_day[day] = complete[preceding]
-        preceding = day
-    return complete, previous_by_day, len(by_day) - len(complete)
+            if last in complete and (datetime.fromisoformat(day) - datetime.fromisoformat(last)).days <= 7:
+                previous[day] = complete[last]
+        last = day
+    return complete, previous, len(grouped) - len(complete)
 
 
-def candidates(bars, reference, setup, direction):
-    def hi(bar):
-        return bar['high'] if direction == 1 else -bar['low']
+def preceding_session(history, day):
+    # Fail closed when the most recent date actually observed is partial.
+    by_day = defaultdict(list)
+    for bar in slots(history):
+        if bar['date'][:10] < day:
+            by_day[bar['date'][:10]].append(bar)
+    if not by_day:
+        return []
+    last = max(by_day)
+    prior = continuous(by_day[last])
+    if len(prior) != 75 or (datetime.fromisoformat(day) - datetime.fromisoformat(last)).days > 7:
+        return []
+    return prior
 
-    def lo(bar):
-        return bar['low'] if direction == 1 else -bar['high']
 
-    ceiling = None
-    sweep_i = shift_i = None
-    sweep_low = None
-    last_pivot = None
-    for i, bar in enumerate(bars[:-1]):
-        if i >= 5:
-            j = i - 3  # Two right-hand bars completed before this bar began.
-            high = hi(bars[j])
-            if all(high > hi(bars[x]) for x in (j-2, j-1, j+1, j+2)):
-                last_pivot = high
-        if i < 3 or i >= 69:  # no first three bars and no signals from 15:00 IST
-            continue
-        close, opened = direction * bar['close'], direction * bar['open']
-        low, high = lo(bar), hi(bar)
-        reclaimed = low <= reference < close
-        if setup == 'bounce':
-            if reclaimed:
-                yield i, low, i, None, None
-            continue
-        if sweep_i is not None and (low < sweep_low or i - (shift_i if shift_i is not None else sweep_i) > 6):
-            ceiling = sweep_i = shift_i = sweep_low = None
-        if sweep_i is not None:
-            if shift_i is None and close > ceiling > direction * bars[i-1]['close'] and high > low and close - opened >= 0.6 * (high - low):
-                shift_i = i
-            elif shift_i is not None and low <= ceiling < close:
-                yield i, sweep_low, sweep_i, shift_i, ceiling
-                ceiling = sweep_i = shift_i = sweep_low = None
+def fifteen(bars):
+    return [(max(b['high'] for b in bars[i:i+3]), min(b['low'] for b in bars[i:i+3]))
+            for i in range(0, len(bars)-2, 3)]
+
+
+def pivots(context):
+    highs, lows = [], []
+    for i in range(2, len(context)-2):
+        nearby = context[i-2:i] + context[i+1:i+3]
+        h, low = context[i]
+        if all(h > other[0] for other in nearby):
+            highs.append(h)
+        if all(low < other[1] for other in nearby):
+            lows.append(low)
+    return highs, lows
+
+
+def scan_session(current, prior):
+    """Both callers provide closed 5m candles only. Return events in time order."""
+    current = continuous(current)
+    if len(prior) != 75 or not current:
+        return []
+    prev_high = max(b['high'] for b in prior)
+    prev_low = min(b['low'] for b in prior)
+    prior_context = fifteen(prior)
+    events, pending, last_build = [], {}, {}
+    for i, bar in enumerate(current):
+        # A level must be known before the rejection candle opened.
+        highs, lows = pivots(prior_context + fifteen(current[:i]))
+        close_at = (datetime.fromisoformat(bar['date']) + BAR).isoformat()
+        previous_close = current[i-1]['close'] if i else prior[-1]['close']
+        for side, levels in ((1, [(prev_low, 'Previous session low')]+[(p,'15m swing low') for p in lows]),
+                             (-1, [(prev_high, 'Previous session high')]+[(p,'15m swing high') for p in highs])):
+            close, opened = side*bar['close'], side*bar['open']
+            extreme = bar['low'] if side == 1 else -bar['high']
+            if side in pending:
+                seed, built = pending[side]
+                if i-built > CONFIRM_BARS:
+                    del pending[side]
+                    events.append({**seed, 'stage':'expired','bar':i,'at':close_at})
+                elif extreme <= side*seed['invalidation']:
+                    del pending[side]
+                    events.append({**seed,'stage':'invalidated','bar':i,'at':close_at})
+                    continue
+                elif close > side*seed['confirmation_level']:
+                    del pending[side]
+                    events.append({**seed, 'stage':'confirmed','bar':i,'at':close_at,'confirmed_price':bar['close']})
+                    continue
+                else:
+                    continue
+            # Start no later than 15:05 IST, leaving three candles for confirmation.
+            if i < 1 or i > 70 or i-last_build.get(side,-99) < 6 or close <= opened:
                 continue
-        if sweep_i is None and reclaimed and low < reference and last_pivot is not None and close < last_pivot:
-            sweep_i, sweep_low, ceiling = i, low, last_pivot
+            matches = []
+            for price, basis in levels:
+                level, tol = side*price, price*ZONE
+                if extreme <= level+tol and extreme >= level-2*tol and close >= level and side*previous_close >= level:
+                    matches.append((abs(extreme-level), price, basis))
+            if not matches:
+                continue
+            _, level, basis = min(matches, key=lambda item:item[0])
+            signal = {'setup_id':f'{bar["date"]}:{side}', 'stage':'building', 'direction':'support' if side==1 else 'resistance',
+                      'side': side, 'bar':i, 'at':close_at, 'level':level, 'level_basis':basis,
+                      'confirmation_level':bar['high'] if side==1 else bar['low'], 'invalidation':side*extreme}
+            events.append(signal)
+            pending[side] = (signal, i)
+            last_build[side] = i
+    return events
 
 
-def regime(bars, signal, earlier):
-    # Resample from only three-bar 15m groups already closed when the signal fires.
-    closes = [bars[j]['close'] for j in range(2, signal + 1, 3)]
-    if earlier is None or len(closes) < 4:
-        return 'Unclassified'
-    intraday = closes[-1] - closes[-4]
-    daily = earlier[0] - earlier[1]
-    return 'Uptrend' if min(intraday, daily) > 0 else 'Downtrend' if max(intraday, daily) < 0 else 'Mixed'
-
-
-def replay_day(bars, prior, setup, multiple, cost_bps, earlier):
-    signals = sorted(
-        (i, side, stop, sweep, shift, structure, reference)
-        for side, reference in ((1, min(b['low'] for b in prior)), (-1, -max(b['high'] for b in prior)))
-        for i, stop, sweep, shift, structure in candidates(bars, reference, setup, side)
-    )
+def simulate_day(bars, signals, bps):
     trades = []
-    busy_until = -1
-    for i, side, stop, sweep, shift, structure, reference in signals:
-        # Do not enter on the same candle that triggered the signal. Also skip
-        # conflicting long/short signals on the same outside candle.
-        if i <= busy_until or sum(s[0] == i for s in signals) > 1:
+    busy = -1
+    for s in signals:
+        first = s['bar']+1
+        if s['stage']!='confirmed' or first >= len(bars) or first <= busy:
             continue
-        start = i + 1
-        entry = bars[start]['open'] * side
-        risk = entry - stop
-        if risk < max(abs(entry) * .0001, .01):
+        side = s['side']
+        entry, stop = side*bars[first]['open'], side*s['invalidation']
+        risk = entry-stop
+        confirmed = side*s['confirmed_price']
+        if risk < max(.01, abs(entry)*.00025) or entry-confirmed > .5*(confirmed-stop):
             continue
-        target = entry + risk * multiple
-        exit_i = len(bars) - 1
-        exit_at = side * bars[exit_i]['close']
-        reason = 'Session close'
-        for j in range(start, len(bars)):
-            b = bars[j]
-            opened = side * b['open']
-            low, high = (b['low'], b['high']) if side == 1 else (-b['high'], -b['low'])
-            # First order the known opening event, then use a conservative
-            # stop-first assumption if OHLC cannot resolve the intrabar path.
-            if opened <= stop:
-                exit_i, exit_at, reason = j, opened, 'Gap through stop'
+        target = entry + TARGET_R*risk
+        end = len(bars)-1
+        exit_price, reason = side*bars[end]['close'], 'Session close'
+        for i in range(first, len(bars)):
+            bar = bars[i]
+            o = side*bar['open']
+            lo,hi = (bar['low'],bar['high']) if side==1 else (-bar['high'],-bar['low'])
+            if o <= stop:
+                end,exit_price,reason = i,o,'Gap through stop'
                 break
-            if opened >= target:
-                exit_i, exit_at, reason = j, target, 'Target'
+            if o >= target:
+                end,exit_price,reason = i,target,'Target'
                 break
-            if low <= stop:
-                exit_i, exit_at, reason = j, stop, 'Stop (first if both touched)' if high >= target else 'Stop'
+            if lo <= stop:
+                end,exit_price,reason = i,stop,'Stop (first if both touched)' if hi>=target else 'Stop'
                 break
-            if high >= target:
-                exit_i, exit_at, reason = j, target, 'Target'
+            if hi >= target:
+                end,exit_price,reason = i,target,'Target'
                 break
-        busy_until = exit_i
-        # Keep the gross and net result for the same frozen fills. Re-running
-        # at another cost can change training's choice of target and the trades.
-        gross = exit_at - entry
-        costs = (abs(entry) + abs(exit_at)) * cost_bps / 10000
-        time_of = lambda j: bars[j]['date'] if j is not None else None
-        trades.append({
-            'side': 'Long' if side == 1 else 'Short', 'signal_at': time_of(i), 'entry_at': time_of(start),
-            'exit_bar_at': time_of(exit_i), 'sweep_at': time_of(sweep) if shift is not None else None,
-            'shift_at': time_of(shift), 'structure': structure * side if structure is not None else None,
-            'reference': reference * side, 'entry': entry * side, 'stop': stop * side,
-            'target': round(target * side, 6), 'exit': round(exit_at * side, 6), 'reason': reason,
-            'risk_points': round(risk, 6), 'gross_points': round(gross, 6),
-            'cost_points': round(costs, 6), 'net_points': round(gross - costs, 6),
-            'gross_r': round(gross / risk, 6), 'cost_r': round(costs / risk, 6), 'net_r': round((gross - costs) / risk, 6),
-            'regime': regime(bars, i, earlier),
-            'replay': bars[max(0, sweep - 5): min(len(bars), exit_i + 3)],
-        })
+        busy = end
+        cost = (abs(entry)+abs(exit_price))*bps/10000
+        gross = exit_price-entry
+        trades.append({**s, 'entry_at':bars[first]['date'], 'exit_bar_at':bars[end]['date'],
+                       'entry':side*entry,'stop':side*stop,'target':side*target,'exit':side*exit_price,
+                       'risk_points':risk,'gross_points':gross,'cost_points':cost,'net_points':gross-cost,
+                       'gross_r':gross/risk,'cost_r':cost/risk,'net_r':(gross-cost)/risk,
+                       'reason':reason,'replay':bars[max(0, s['bar']-10):min(len(bars),end+3)]})
     return trades
 
 
 def stats(trades):
-    values = [t['net_r'] for t in trades]
-    equity = peak = drawdown = 0
-    for value in values:
-        equity += value
-        peak = max(peak, equity)
-        drawdown = max(drawdown, peak - equity)
-    return {'trades': len(values), 'avg_r': round(mean(values), 4) if values else None,
-            'gross_r': round(sum(t['gross_r'] for t in trades), 4),
-            'cost_r': round(sum(t['cost_r'] for t in trades), 4),
-            'win_pct': round(100 * sum(v > 0 for v in values) / len(values), 2) if values else None,
-            'net_r': round(equity, 4), 'drawdown_r': round(drawdown, 4)}
+    gross, cost = sum(t['gross_r'] for t in trades), sum(t['cost_r'] for t in trades)
+    net = peak = drawdown = 0
+    for row in trades:
+        net += row['net_r']
+        peak = max(peak, net)
+        drawdown = max(drawdown, peak-net)
+    return {'trades':len(trades),'gross_r':round(gross,4),'cost_r':round(cost,4),'net_r':round(net,4),
+            'avg_r':round(mean(t['net_r'] for t in trades),4) if trades else None,
+            'win_pct':round(100*sum(t['net_r']>0 for t in trades)/len(trades),2) if trades else None,
+            'drawdown_r':round(drawdown,4)}
 
 
 def evaluate(candles, cost_bps):
-    sessions, priors, incomplete = prepare_sessions(candles)
-    days = list(sessions)
-    quality = {'complete_sessions': len(days), 'partial_sessions_excluded': incomplete,
-               'sessions_without_prior': len(days) - len(priors),
-               'first_session': str(days[0]) if days else None, 'last_session': str(days[-1]) if days else None}
-    if len(days) < MIN_COMPLETE:
-        return {'status': 'insufficient_history', 'data_quality': quality,
-                'message': f'At least {MIN_COMPLETE} complete sessions are needed for validation and holdout.'}
-    # The latest 15 sessions are never used to choose the target or the
-    # preferred setup. Parameters are reselected before each earlier fold.
-    holdout = len(days) - TEST
-    split_at = list(range(holdout - ((holdout - TRAIN) // TEST) * TEST, holdout, TEST)) + [holdout]
-    by_setup = {}
-    for setup in SETUPS:
-        cache = {}
-        for multiple in TARGETS:
-            for n, day in enumerate(days):
-                earlier = (sessions[days[n-1]][-1]['close'], sessions[days[n-6]][-1]['close']) if n >= 6 else None
-                cache[day, multiple] = replay_day(sessions[day], priors[day], setup, multiple, cost_bps, earlier) if day in priors else []
-        trials, validation, final = [], [], []
-        for start in split_at:
-            train = days[start-TRAIN:start]
-            test = days[start:start+TEST]
-            scores = {target: stats([t for day in train for t in cache[day, target]]) for target in TARGETS}
-            qualified = [target for target, s in scores.items() if s['trades'] >= MIN_TRAIN_TRADES]
-            multiple = max(qualified, key=lambda target: (scores[target]['avg_r'], -target)) if qualified else TARGETS[0]
-            tagged = 'holdout' if start == holdout else 'validation'
-            result = [{**t, 'phase': tagged, 'target_multiple': multiple} for day in test for t in cache[day, multiple]]
-            (final if tagged == 'holdout' else validation).extend(result)
-            trials.append({'phase': tagged, 'train_from': str(train[0]), 'train_to': str(train[-1]),
-                           'from': str(test[0]), 'to': str(test[-1]), 'target_multiple': multiple,
-                           'training_fallback': not qualified, **stats(result)})
-        combined = validation + final
-        by_setup[setup] = {
-            'validation': stats(validation), 'holdout': stats(final), 'folds': trials, 'trades': combined,
-            'regimes': {label: stats([t for t in validation if t['regime'] == label])
-                        for label in ('Uptrend', 'Downtrend', 'Mixed', 'Unclassified')},
-        }
-    eligible = [name for name, row in by_setup.items() if row['validation']['trades'] >= MIN_OOS_TRADES and row['validation']['net_r'] > 0
-                and sum(f['net_r'] > 0 for f in row['folds'][:-1]) * 2 > len(row['folds']) - 1]
-    leader = max(eligible, key=lambda name: by_setup[name]['validation']['avg_r']) if eligible else None
-    confirmation = by_setup[leader]['holdout'] if leader else None
-    winner = leader if confirmation and confirmation['trades'] >= MIN_HOLDOUT_TRADES and confirmation['net_r'] > 0 else None
-    return {'status': 'ok', 'data_quality': quality, 'strategies': by_setup, 'validation_leader': leader, 'passed': winner}
+    complete, previous, partial = prepare_sessions(candles)
+    tested = list(previous)
+    quality = {'complete_sessions':len(complete),'partial_sessions_excluded':partial,
+               'sessions_without_prior':len(complete)-len(tested),'first_session':tested[0] if tested else None,
+               'last_session':tested[-1] if tested else None}
+    if len(tested)<20:
+        return {'status':'insufficient_history','data_quality':quality,'message':'At least 20 usable regular sessions are required.'}
+    # Fixed strategy rules, no tuning on either segment. Reserve latest 15 sessions as a separate check.
+    groups = {}
+    trades = []
+    for name, days in (('earlier',tested[:-15]),('recent',tested[-15:])):
+        building = confirmed = 0
+        batch = []
+        for day in days:
+            bars = complete[day]
+            signals = scan_session(bars,previous[day])
+            building += sum(s['stage']=='building' for s in signals)
+            confirmed += sum(s['stage']=='confirmed' for s in signals)
+            batch.extend(simulate_day(bars,signals,cost_bps))
+        groups[name] = {'from':days[0],'to':days[-1],'building':building,'confirmed':confirmed,**stats(batch)}
+        trades.extend([{**t,'sample':name} for t in batch])
+    return {'status':'ok','data_quality':quality,'samples':groups,'all':stats(trades),'trades':trades}

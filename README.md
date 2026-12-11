@@ -49,3 +49,48 @@ This repository is intended for local research. Before hosting it for other peop
 - NIFTY 50 is the first supported index. Its 5m, 15m and daily chart is for the underlying index in points; option premiums and fills are displayed in rupees per unit. The index is calculated, not traded, so company news and volume ratios are not shown in the index workspace.
 - The index chain uses the exact Upstox instrument key and matches both contract and chain responses for strike, expiry and side. The execution ticket verifies the tradable lot size independently from Upstox’s instrument catalogue.
 - See [NSE closing session rules](https://www.nseindia.com/static/products-services/closing-auction-session), [Upstox option contracts](https://upstox.com/developer/api-documentation/get-option-contracts/) and [Upstox market feed](https://upstox.com/developer/api-documentation/v3/get-market-data-feed/).
+
+## Strategy Lab
+
+Run the backend and the React app as usual, then open **Strategy Lab**. It works with
+NIFTY 50, BHARTIARTL, or the NSE stock currently selected in the workspace. Pick
+a history window and a cost assumption (basis points per side), and run a comparison.
+An end date is optional; the default excludes today. No new package or token is required
+beyond the app's existing server-side Upstox data token.
+
+- **Hypotheses:** both setups use the previous available complete regular session's high
+  or low, with the same directional structure on each side. The baseline needs a
+  touch and close back through the level. SMC needs a sweep and reclaim, a strong close
+  through the last already-confirmed two-bar swing (within six bars), and a retest that
+  closes back through that swing (within another six bars). No future bars are used to
+  confirm a swing at decision time. This is one operational definition of SMC, not every
+  SMC variant. Conflicting signals and overlapping trades are skipped within each setup.
+- **Data:** Upstox Historical Candle V3, five-minute OHLC. Partial or non-standard
+  sessions are excluded, as is the first session after an observed partial day.
+  Dates with no provider bars cannot be distinguished from holidays in this version.
+  The previous reference must be no more than seven days earlier. Market context tags
+  combine completed 15m closes with a change in earlier daily closes; tags are descriptive,
+  not model filters. No raw market data is included in this source distribution.
+- **Execution:** next bar open, at most one active trade per setup, fixed risk distance
+  from the signal candle (baseline) or sweep extreme (SMC), same-day exit, stop-first
+  if OHLC can't order both touches, next available bar open on a gap through the stop,
+  no favorable price improvement on target gaps. R is net P&L divided by the initial
+  stop distance. Costs are an all-in input deducted both ways, not an exact exchange fee
+  model. Index points and theoretical shorts are not executable cash-index trades; this
+  version does not backtest option contracts, guarantee fills, or place orders.
+- **Validation:** use 30 prior complete sessions to pick 1.5R versus 2R targets, then test
+  the next 15. The most recent 15 sessions are held out for a separate check. A
+  validation leader needs at least 20 trades, positive after-cost expectancy, and
+  positive net performance in a majority of validation folds. Confirm it only if
+  the last holdout has at least five trades and positive net R. If it fails, don't search
+  for a replacement on the holdout. Thresholds are screens, not statistical significance.
+  Repeatedly changing rules after seeing the same holdout invalidates the comparison.
+- **Replay:** pick either setup and a trade to inspect the prior level, sweep, shift,
+  confirmation, entry and exit bars. Times are in IST; intrabar fills use candle
+  assumptions rather than exchange tick reconstruction.
+- **First version:** deterministic rules and a small parameter search. No trained AI
+  or automated recommendations. Add a learned filter only if it beats its rules-only
+  baseline out of sample. Use privately; do not expose the API or redistribute Upstox
+  market data through a public dashboard.
+
+[Upstox historical candle documentation](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/)

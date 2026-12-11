@@ -3,6 +3,7 @@ import { FiActivity, FiArrowUpRight, FiBarChart2, FiClock, FiLayers, FiRefreshCw
 import { PaperTrading, QuoteFeed } from './PaperTrading.jsx'
 import { liveQuote, useExpiryClosed, useLiveOptionQuotes, usePaperPortfolio } from './paperApi.js'
 import { useOptionStream } from './optionStream.js'
+import StrategyLab from './StrategyLab.jsx'
 import './App.css'
 
 const ist = 'Asia/Kolkata'
@@ -320,6 +321,7 @@ function Workspace({ stock, account, ticket, setTicket }) {
     {!stock && <section className="empty">
       <div className="empty-icon"><FiSearch aria-hidden="true" /></div><h2>Select a stock to get started</h2><p>Search by company name or symbol to see its technicals, recent headlines, and options if listed.</p>
     </section>}
+    <StrategyLab instrument={stock} />
     <PaperTrading account={account} ticket={ticket} onTicket={setTicket} onDismiss={() => setTicket(null)} feed={feed} ticketFeed={ticketFeed} />
   </>
 }
@@ -357,6 +359,7 @@ export default function App() {
           <span className="eyebrow hero-label">Market workspace</span>
           <h1>Research a stock or index.</h1>
           <p>Analyze NSE charts, read company news, and practice stock or NIFTY 50 options using streamed Upstox prices and virtual money.</p>
+          <a className="lab-shortcut" href="#strategy-lab">Open Strategy Lab <FiArrowUpRight aria-hidden="true"/></a>
         </div>
         <div className="search-area">
           <div className="timeframes asset-switch" aria-label="Market type">

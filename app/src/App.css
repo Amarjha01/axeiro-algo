@@ -136,3 +136,20 @@ footer span:first-child { letter-spacing: .13em; }
 .index-picker { min-height: 44px; }
 .index-picker small { margin-left: auto; color: #aeb8db; }
 .position-cutoff { display: block; margin-top: 4px; }
+
+.lab-form { display:flex; flex-wrap:wrap; gap:10px; align-items:end; margin:15px 0; }
+.lab-form label, .lab-results label { display:grid; gap:5px; font-size:.8rem; color:#c6cdef; }
+.lab-form input, .lab-form select, .lab-results select { color:#e9eeff; background:#0d1426; border:1px solid #343d63; padding:8px; border-radius:7px; min-height:37px; color-scheme:dark; }
+.lab-results select { width:min(100%,440px); }
+.lab-verdict { display:grid; gap:5px; margin:14px 0; border:1px solid #47447a; border-radius:9px; padding:13px; background:#1b1c3b; }
+.lab-verdict small { color:#b1badd; }
+.lab-toggle { margin:14px 0; }
+.lab-details details { color:#b9c3e8; margin:8px 0; font-size:.83rem; }
+.lab-details summary { cursor:pointer; }
+.lab-details li { margin:6px 0; }
+.lab-replay { border:1px solid #313c62; border-radius:10px; padding:12px; margin-top:10px; }
+.lab-replay svg { display:block; width:100%; max-height:290px; }
+.lab-replay svg .reference { color:#c6b4ff; }
+.lab-trade-metrics { grid-template-columns:repeat(auto-fit,minmax(70px,1fr)); }
+.lab-shortcut { display:inline-flex; align-items:center; gap:5px; margin-top:14px; color:#cfcaff; text-underline-offset:3px; }
+.strategy-lab { scroll-margin-top:16px; }

@@ -128,6 +128,9 @@ def replay_day(bars, prior, setup, multiple, cost_bps, earlier):
                 exit_i, exit_at, reason = j, target, 'Target'
                 break
         busy_until = exit_i
+        # Keep the gross and net result for the same frozen fills. Re-running
+        # at another cost can change training's choice of target and the trades.
+        gross = exit_at - entry
         costs = (abs(entry) + abs(exit_at)) * cost_bps / 10000
         time_of = lambda j: bars[j]['date'] if j is not None else None
         trades.append({
@@ -136,7 +139,9 @@ def replay_day(bars, prior, setup, multiple, cost_bps, earlier):
             'shift_at': time_of(shift), 'structure': structure * side if structure is not None else None,
             'reference': reference * side, 'entry': entry * side, 'stop': stop * side,
             'target': round(target * side, 6), 'exit': round(exit_at * side, 6), 'reason': reason,
-            'net_points': round(exit_at - entry - costs, 6), 'net_r': round((exit_at - entry - costs) / risk, 6),
+            'risk_points': round(risk, 6), 'gross_points': round(gross, 6),
+            'cost_points': round(costs, 6), 'net_points': round(gross - costs, 6),
+            'gross_r': round(gross / risk, 6), 'cost_r': round(costs / risk, 6), 'net_r': round((gross - costs) / risk, 6),
             'regime': regime(bars, i, earlier),
             'replay': bars[max(0, sweep - 5): min(len(bars), exit_i + 3)],
         })
@@ -151,6 +156,8 @@ def stats(trades):
         peak = max(peak, equity)
         drawdown = max(drawdown, peak - equity)
     return {'trades': len(values), 'avg_r': round(mean(values), 4) if values else None,
+            'gross_r': round(sum(t['gross_r'] for t in trades), 4),
+            'cost_r': round(sum(t['cost_r'] for t in trades), 4),
             'win_pct': round(100 * sum(v > 0 for v in values) / len(values), 2) if values else None,
             'net_r': round(equity, 4), 'drawdown_r': round(drawdown, 4)}
 

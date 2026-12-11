@@ -153,3 +153,9 @@ footer span:first-child { letter-spacing: .13em; }
 .lab-trade-metrics { grid-template-columns:repeat(auto-fit,minmax(70px,1fr)); }
 .lab-shortcut { display:inline-flex; align-items:center; gap:5px; margin-top:14px; color:#cfcaff; text-underline-offset:3px; }
 .strategy-lab { scroll-margin-top:16px; }
+.setup-watch { scroll-margin-top:16px; }
+.watch-actions {display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.watch-health,.watch-symbols small {font-size:.82rem;color:#bbc6ed}
+.watch-symbols {display:grid;grid-template-columns:repeat(auto-fit,minmax(182px,1fr));gap:7px;list-style:none;padding:0}
+.watch-symbols li {display:flex;justify-content:space-between;gap:9px;align-items:start;border:1px solid #303b60;border-radius:8px;padding:9px}
+.watch-symbols small {display:block;margin-top:4px}

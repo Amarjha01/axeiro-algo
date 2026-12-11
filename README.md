@@ -50,54 +50,48 @@ This repository is intended for local research. Before hosting it for other peop
 - The index chain uses the exact Upstox instrument key and matches both contract and chain responses for strike, expiry and side. The execution ticket verifies the tradable lot size independently from Upstox’s instrument catalogue.
 - See [NSE closing session rules](https://www.nseindia.com/static/products-services/closing-auction-session), [Upstox option contracts](https://upstox.com/developer/api-documentation/get-option-contracts/) and [Upstox market feed](https://upstox.com/developer/api-documentation/v3/get-market-data-feed/).
 
-## Strategy Lab
+## Support / resistance watchlist and backtest
 
-Run the backend and the React app as usual, then open **Strategy Lab**. It works with
-NIFTY 50, BHARTIARTL, or the NSE stock currently selected in the workspace. Pick
-a history window and a cost assumption (basis points per side), and run a comparison.
-An end date is optional; the default excludes today. No new package or token is required
-beyond the app's existing server-side Upstox data token.
+The built-in watchlist starts with **BHARTIARTL, ITC, M&M, RELIANCE, ICICIBANK**.
+Use stock search, remove a row, and click **Add selected stock** to replace it.
+The five-stock scanner runs inside the local Python server. The server records
+events in `server/data/watch.sqlite3` (override with `AXEIRO_WATCH_DB`). Keep this
+file along with `.env` and the paper ledger when upgrading. Run one Uvicorn
+worker and keep the dashboard private, just like the paper wallet.
 
-- **Hypotheses:** both setups use the previous available complete regular session's high
-  or low, with the same directional structure on each side. The baseline needs a
-  touch and close back through the level. SMC needs a sweep and reclaim, a strong close
-  through the last already-confirmed two-bar swing (within six bars), and a retest that
-  closes back through that swing (within another six bars). No future bars are used to
-  confirm a swing at decision time. This is one operational definition of SMC, not every
-  SMC variant. Conflicting signals and overlapping trades are skipped within each setup.
-- **Data:** Upstox Historical Candle V3, five-minute OHLC. Partial or non-standard
-  sessions are excluded, as is the first session after an observed partial day.
-  Dates with no provider bars cannot be distinguished from holidays in this version.
-  The previous reference must be no more than seven days earlier. Market context tags
-  combine completed 15m closes with a change in earlier daily closes; tags are descriptive,
-  not model filters. No raw market data is included in this source distribution.
-- **Execution:** next bar open, at most one active trade per setup, fixed risk distance
-  from the signal candle (baseline) or sweep extreme (SMC), same-day exit, stop-first
-  if OHLC can't order both touches, next available bar open on a gap through the stop,
-  no favorable price improvement on target gaps. R is net P&L divided by the initial
-  stop distance. Costs are an all-in input deducted both ways, not an exact exchange fee
-  model. Index points and theoretical shorts are not executable cash-index trades; this
-  version does not backtest option contracts, guarantee fills, or place orders.
-- **Validation:** use 30 prior complete sessions to pick 1.5R versus 2R targets, then test
-  the next 15. The most recent 15 sessions are held out for a separate check. A
-  validation leader needs at least 20 trades, positive after-cost expectancy, and
-  positive net performance in a majority of validation folds. Confirm it only if
-  the last holdout has at least five trades and positive net R. If it fails, don't search
-  for a replacement on the holdout. Thresholds are screens, not statistical significance.
-  Repeatedly changing rules after seeing the same holdout invalidates the comparison.
-- **Replay:** pick either setup and a trade to inspect the prior level, sweep, shift,
-  confirmation, entry and exit bars. Times are in IST; intrabar fills use candle
-  assumptions rather than exchange tick reconstruction.
-- **First version:** deterministic rules and a small parameter search. No trained AI
-  or automated recommendations. Add a learned filter only if it beats its rules-only
-  baseline out of sample. Use privately; do not expose the API or redistribute Upstox
-  market data through a public dashboard.
+**One rule in live and historical modes:**
+1. Know the level before the candidate candle opens. The detector uses the
+   previous regular-session high/low and 15-minute swings that already have
+   two completed candles on their right. A level touch is allowed within a
+   0.10% zone; a wick more than 0.20% through the level is not considered a
+   rejection by this rule.
+2. A closed bullish 5-minute rejection at support (bearish at resistance)
+   starts a setup. This is the only event that sends a desktop notification.
+3. A later 5-minute close through the rejection candle's high/low within
+   three bars confirms the setup. A break of the opposite extreme first
+   invalidates it. The log records the outcome. Confirmation is not a trade
+   recommendation. Repeats are suppressed while pending and for six bars
+   between building alerts in the same direction.
+4. The backtest simulates next-open entries, with a 1.5R target, stop at the
+   rejection extreme, and no overnight positions. It skips opening gaps that
+   chase the entry by more than half the confirmation-to-stop distance. It
+   uses unfavorable gap stops and stop-first if OHLC can't resolve which
+   level was hit first. Gross and net results use identical trades, with costs
+   deducted both sides. Rules are fixed across earlier and latest-15-session
+   samples. This is an underlying-price simulation, not CE/PE P&L.
 
-[Upstox historical candle documentation](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/)
+Set the existing Upstox token on the server. The scanner verifies cash session
+timing and checks closed 5-minute candles every 25 seconds, not every market tick.
+It does not bridge missing bars, treat old setups as fresh alerts, or place real
+orders. Partial/nonstandard regular sessions are excluded from replay, and absent
+dates cannot always be distinguished from holidays by historical bars alone.
 
-**Cost audit:** the report shows gross R, trading costs in R, and net R for the
-same fills. Open a trade to see its original stop distance and cost in price
-units. Do not compare a 0-bps rerun to a costed run as if the trades were held
-constant: changing costs can change the targets selected during training, which
-can change the trade set. Editing the inputs clears the visible result until
-you rerun the comparison.
+Click **Enable desktop alerts** and allow notifications in your browser (localhost
+or HTTPS). Leave the tab and Python server running while working elsewhere;
+with the tab closed the server can still log events, but cannot show desktop
+notifications. If the Windows machine sleeps or the server stops, monitoring
+stops. Allow site notifications in Windows/browser settings and check the feed
+status; an empty log isn't proof that quotes were available. Use privately;
+do not expose local APIs or redistribute Upstox market data.
+
+[Upstox intraday candle documentation](https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data/)

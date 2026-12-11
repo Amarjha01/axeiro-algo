@@ -13,7 +13,7 @@ from src.features.market.instruments import UNDERLYING_PATTERN
 from src.features.market.technical import IST, clean_candles
 from src.features.market.upstox import MarketDataError, UpstoxClient
 
-router = APIRouter(prefix='/api/backtest', tags=['Strategy Lab'])
+router = APIRouter(prefix='/api/backtest', tags=['Support and resistance replay'])
 guard = Lock()
 cache = OrderedDict()
 broker = UpstoxClient()
@@ -38,8 +38,8 @@ async def historical(client, key, last, days):
     return [bar for bar in clean_candles(rows) if first <= date.fromisoformat(bar['date'][:10]) <= last]
 
 
-@router.get('/compare')
-async def compare(
+@router.get('/levels')
+async def levels(
     instrument_key: Annotated[str, Query(pattern=UNDERLYING_PATTERN)],
     client: Annotated[UpstoxClient, Depends(get_broker)],
     days: Literal['140', '180', '240'] = '180',
@@ -71,5 +71,4 @@ async def compare(
         return {'status': exc.status, 'message': exc.message}
     return {**result, 'instrument_key': instrument_key, 'source': 'Upstox / NSE historical 5-minute OHLC',
             'cost_bps_per_side': cost_bps, 'calendar_days_requested': horizon, 'requested_end_date': str(last),
-            'execution_model': 'Underlying price only; next-bar open, stop-first if both levels touched, flat by session end.',
-            'ranking_rule': '20+ validation trades, positive average R, and a majority of profitable validation folds; highest validation average R is checked on the untouched holdout (5+ trades and positive average R).'}
+            'execution_model': 'Underlying price only; next-bar open, stop-first if both levels touched, flat by session end.'}
